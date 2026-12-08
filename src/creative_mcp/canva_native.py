@@ -38,6 +38,12 @@ TURBO = _os.getenv("CANVA_TURBO", "").lower() not in ("", "0", "false", "no")
 SPEED = float(_os.getenv("CANVA_SPEED", "0.12" if TURBO else "0.25"))
 _pace = [SPEED]
 _turbo = [TURBO]
+# Ultra (CANVA_ULTRA=1, or CANVA_MAX_WAIT=<seconds>): hard cap on every UI wait between moves, 0.001 s in ultra.
+# The cap also holds after failures, so a slow editor is no longer waited for: steps that need Canva to finish
+# drawing a panel can fail more often and are retried by the caller. Page loads and tab reconnects keep their
+# own fixed waits (those are not moves).
+ULTRA = _os.getenv("CANVA_ULTRA", "").lower() not in ("", "0", "false", "no")
+MAX_WAIT = float(_os.getenv("CANVA_MAX_WAIT", "0.001" if ULTRA else "0") or 0)
 
 
 def set_turbo(on: bool) -> None:
@@ -50,7 +56,8 @@ def set_turbo(on: bool) -> None:
 
 
 def _nap(s):
-    time.sleep(s * _pace[0])
+    w = s * _pace[0]
+    time.sleep(min(w, MAX_WAIT) if MAX_WAIT > 0 else w)
 
 
 def pace_ok():

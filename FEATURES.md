@@ -82,3 +82,9 @@ What changes:
 Every result now includes `seconds`, `pages_per_minute` and `turbo`, so speed claims can be measured instead of guessed.
 
 Limits, stated plainly: text is still typed into a live Canva editor, so each text box takes seconds. Turbo shortens waiting; it does not make dozens of slides per minute possible. For several independent designs at once, run builds in parallel with `CANVA_NEW_WINDOW=1` (each run gets its own window and stays in front).
+
+## Ultra mode: 0.001 s max wait per move
+
+Set `CANVA_ULTRA=1` (or `CANVA_MAX_WAIT=<seconds>` for another cap). Every wait between editor moves is capped at 0.001 s, also after failures. Page loads and tab reconnects keep their fixed waits.
+
+Not measured yet. Expect more failed steps (for example "Width field did not appear"), because Canva needs time to draw its panels; each failure is retried. Compare `pages_per_minute` with and without it before relying on it.
