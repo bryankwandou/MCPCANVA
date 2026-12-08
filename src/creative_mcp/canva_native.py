@@ -911,7 +911,8 @@ def build(spec: dict) -> dict:
     ed = Editor(tab)
     # "pages": [{"elements": [...]}, ...] builds a multi-page design (slides). A plain "elements" list is one page.
     # A new design fills its blank first page; with design_url the pages are appended after the existing ones
-    # (set "fill_current_page": true to put the first spec page on the page that is open).
+    # (set "fill_current_page": true to put the first spec page on the page that is open, and "page": n to
+    # open page n first, so a broken page can be cleared and rebuilt in place).
     pages = spec.get("pages") or [{"elements": spec.get("elements", [])}]
     fill_first = not spec.get("design_url") or spec.get("fill_current_page", False)
     log = Path.home() / ".creative-mcp" / "canva_native_progress.jsonl"
@@ -927,8 +928,9 @@ def build(spec: dict) -> dict:
         if spec.get("title"):
             ed.set_title(spec["title"])
         if spec.get("design_url"):
-            # the editor opens on whatever page was viewed last; resume work always happens at the end
-            ed.go_to_page()
+            # the editor opens on whatever page was viewed last; resume work happens at the end,
+            # or on spec["page"] when an existing page is rebuilt in place (with fill_current_page)
+            ed.go_to_page(spec.get("page"))
         if fill_first and spec.get("clear_current_page"):
             ed.focus_workspace(); ed.select_all(); _nap(1); ed.hotkey("Delete"); _nap(1.5)
         turbo = bool(spec.get("turbo")) or _turbo[0]
