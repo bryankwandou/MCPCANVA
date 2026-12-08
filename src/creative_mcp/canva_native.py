@@ -27,9 +27,26 @@ from .canva_browser import BASE, _Tab, ensure_chrome
 
 # Adaptive pace for the short UI waits: start at CANVA_SPEED (0.25 = 4x faster than the safe waits), double the
 # waits after a failure (busy PC or slow Canva), ease back toward full speed after each success.
+#
+# Turbo (CANVA_TURBO=1 or spec {"turbo": true}): base pace 0.12 (about 8x faster than the safe waits),
+# no second "is the text on the page" read right after each fresh text box (the end-of-page check
+# still runs and reports misses), the editor tab is reopened every 8 pages instead of 4, and page
+# screenshots are only taken when asked for. Failures still double the waits, so a slow PC backs off
+# on its own. Text boxes are typed into a live editor, so turbo cuts waiting, not typing.
 import os as _os
-SPEED = float(_os.getenv("CANVA_SPEED", "0.25"))
+TURBO = _os.getenv("CANVA_TURBO", "").lower() not in ("", "0", "false", "no")
+SPEED = float(_os.getenv("CANVA_SPEED", "0.12" if TURBO else "0.25"))
 _pace = [SPEED]
+_turbo = [TURBO]
+
+
+def set_turbo(on: bool) -> None:
+    """Switch turbo on or off for this process (CANVA_SPEED, when set, still wins)."""
+    global SPEED
+    _turbo[0] = bool(on)
+    if "CANVA_SPEED" not in _os.environ:
+        SPEED = 0.12 if on else 0.25
+        _pace[0] = SPEED
 
 
 def _nap(s):
@@ -221,6 +238,15 @@ class Editor:
             self.button("t==='Position'||t.startsWith('Position panel')")
             self.t.wait(_FIELD % json.dumps("X"), 6)
 
+    def _put_field(self, label, value):
+        """Fill one Position field; the panel can open late, and a skipped field must not pass silently."""
+        for _ in range(3):
+            if self.field(label, value):
+                return
+            self.position_panel()
+            _nap(1.5)
+        raise RuntimeError(f"kolom {label} tidak muncul; elemen tidak ditempatkan")
+
     def place(self, x, y, w=None, h=None, keep_ratio=True, is_text=False):
         self.assert_single()
         self.position_panel()
@@ -231,16 +257,16 @@ class Editor:
         if is_text and w is not None:  # text: unlocked width = wrap width (locked would scale the font)
             if lock and lock[2] == "true":
                 self.click(lock[0], lock[1])
-            self.field("Width", w)
+            self._put_field("Width", w)
         elif w is not None and h is not None and not keep_ratio:
             if lock and lock[2] == "true":
                 self.click(lock[0], lock[1])
-            self.field("Width", w); self.field("Height", h)
+            self._put_field("Width", w); self._put_field("Height", h)
         elif w is not None:
             if lock and lock[2] == "false":
                 self.click(lock[0], lock[1])
-            self.field("Width", w)
-        self.field("X", x); self.field("Y", y)
+            self._put_field("Width", w)
+        self._put_field("X", x); self._put_field("Y", y)
 
     # -- high level ------------------------------------------------------------------------------------------
     def canvas_center(self):
@@ -325,8 +351,9 @@ class Editor:
         self.key("Escape")
         _nap(0.8)
         self.assert_single()
-        if not self.text_on_page(text):
+        if not _turbo[0] and not self.text_on_page(text):
             # Canva sometimes drops the first keystrokes right after uploads: edit the box again
+            # (turbo skips this read; the end-of-page check still catches a missing text)
             self.key("Enter")
             if self.t.wait("document.activeElement && document.activeElement.isContentEditable", 4):
                 self.key("a", ctrl=True); self.type_lines(text); _nap(0.5)
@@ -406,12 +433,14 @@ class Editor:
         # footer, are on every page and a match on a neighbour page would copy/edit the wrong page
         cur = (self.page_counter() or [0])[0]
         find = """(()=>{const want=%s,cur=%d;const norm=s=>(s||'').replace(/[\\ufeff\\u200b-\\u200d]/g,'').replace(/\\u00a0/g,' ').split('\\n')[0].replace(/\\s+/g,' ').trim();
-            const hy=n=>{const h=[...document.querySelectorAll('span,p,div')].find(e=>e.children.length===0&&new RegExp('^Page '+n+'(\\\\s|$)').test((e.innerText||'').trim()));return h?h.getBoundingClientRect().bottom:null};
+            const hy=n=>{const h=[...document.querySelectorAll('span,p,div')].find(e=>e.children.length===0&&new RegExp('^Page '+n+'(\\\\D|$)').test((e.innerText||'').trim()));return h?h.getBoundingClientRect().bottom:null};
             const top=hy(cur),nx=hy(cur+1),bot=nx===null?innerHeight:nx-30;if(top===null)return null;
             for(const e of document.querySelectorAll('p,span,div')){if(e.children.length>=3||norm(e.innerText)!==want)continue;
               const r=e.getBoundingClientRect();if(r.width<4||r.y<60||r.bottom>innerHeight-60||r.y<top||r.bottom>bot)continue;
-              const x=r.x+r.width/2,y=r.y+r.height/2,h=document.elementFromPoint(x,y);
-              if(h&&(e.contains(h)||h.contains(e)))return [x,y]}
+              // the centre may be covered by an overlapping box: try other points of this text too
+              for(const [fx,fy] of [[0.5,0.5],[0.5,0.3],[0.04,0.4],[0.96,0.4],[0.2,0.4],[0.8,0.4]]){
+                const x=r.x+r.width*fx,y=r.y+r.height*fy,h=document.elementFromPoint(x,y);
+                if(h&&(e.contains(h)||h.contains(e)))return [x,y]}}
             return null})()""" % (json.dumps(first), cur)
         self.focus_workspace()
         p = self.t.ev(find)
@@ -577,6 +606,25 @@ class Editor:
             raise RuntimeError(f"halaman baru bukan halaman terakhir ({now})")
         return now[0]
 
+    def duplicate_page(self, times=1):
+        """Copy the active page `times` times with its header "Duplicate page" icon. Canva puts each copy right
+        after the active page and makes the copy active, so repeated copies stay together in order."""
+        for _ in range(times):
+            self.key("Escape"); self.key("Escape")
+            before = self.page_counter() or [0, 0]
+            # several page headers can be on screen: put the active page's header at the top so the first
+            # visible "Duplicate page" icon is its own
+            self.t.ev("""(()=>{const h=[...document.querySelectorAll('span,p,div')].find(e=>e.children.length===0&&new RegExp('^Page %d(?![0-9])').test((e.innerText||'').trim()));
+                const s=[...document.querySelectorAll('div')].find(d=>d.scrollHeight>d.clientHeight+200&&/auto|scroll/.test(getComputedStyle(d).overflowY)&&d.clientWidth>600);
+                if(h&&s)s.scrollTop+=h.getBoundingClientRect().y-75})()""" % before[0])
+            _nap(1)
+            self.button("b.getAttribute('aria-label')==='Duplicate page'"
+                        "&&b.getBoundingClientRect().y>60&&b.getBoundingClientRect().bottom<innerHeight-60")
+            if not self.t.wait("(()=>{const c=%s;return c&&c[1]===%d})()" % (self.PAGE_COUNTER.strip(), before[1] + 1), 15):
+                raise RuntimeError(f"salinan halaman tidak muncul (sebelumnya {before}, sekarang {self.page_counter()})")
+            _nap(0.8)
+        return self.page_counter()
+
     def go_to_page(self, n=None):
         """Make page n (default: the last page) the active page: scroll the page list and click its "Page n" header."""
         self.key("Escape"); self.key("Escape")
@@ -594,15 +642,28 @@ class Editor:
                     if(s)s.scrollTop=s.scrollHeight})()""")
                 _nap(1.5)
             p = self.t.ev("""(()=>{const h=[...document.querySelectorAll('span,p,div')].find(e=>e.children.length===0&&
-                new RegExp('^Page %d(\\\\s|$)').test((e.innerText||'').trim()));
+                new RegExp('^Page %d(\\\\D|$)').test((e.innerText||'').trim()));
               const s=[...document.querySelectorAll('div')].find(d=>d.scrollHeight>d.clientHeight+200&&/auto|scroll/.test(getComputedStyle(d).overflowY)&&d.clientWidth>600);
               if(h){const r=h.getBoundingClientRect();if(r.y>70&&r.bottom<innerHeight-70)return [r.x+r.width/2,r.y+r.height/2];
                 if(s)s.scrollTop+=r.y-innerHeight/3;return null}
-              if(s){const hs=[...document.querySelectorAll('span,p,div')].filter(e=>e.children.length===0&&/^Page \\d+(\\s|$)/.test((e.innerText||'').trim()));
-                const first=hs.length?+hs[0].innerText.match(/\\d+/)[0]:1;s.scrollTop+=(%d>first?1:-1)*s.clientHeight*0.8}
-              return null})()""" % (n, n))
+              if(s){const hs=[...document.querySelectorAll('span,p,div')].filter(e=>e.children.length===0&&/^Page \\d+(\\D|$)/.test((e.innerText||'').trim()))
+                  .map(e=>[+e.innerText.match(/\\d+/)[0],e.getBoundingClientRect().y]).sort((a,b)=>a[0]-b[0]);
+                // two headers on screen give the page pitch: jump straight to page n instead of creeping
+                const pr=hs.find((h,i)=>i&&hs[i-1][0]===h[0]-1);
+                if(pr){const prev=hs[hs.indexOf(pr)-1],pitch=pr[1]-prev[1];s.scrollTop+=(%d-pr[0])*pitch+pr[1]-innerHeight/3}
+                else{const first=hs.length?hs[0][0]:1;s.scrollTop+=(%d>first?1:-1)*s.clientHeight*0.8}}
+              return null})()""" % (n, n, n))
             if p:
                 self.click(p[0], p[1])
+                _nap(0.8)
+                if (self.page_counter() or [None])[0] != n:
+                    # click ignored (seen right after adding text): scroll the header to the top so page n
+                    # fills the view, and Canva makes the most visible page active
+                    self.key("Escape"); self.key("Escape")
+                    self.t.ev("""(()=>{const h=[...document.querySelectorAll('span,p,div')].find(e=>e.children.length===0&&
+                        new RegExp('^Page %d(\\\\D|$)').test((e.innerText||'').trim()));
+                      const s=[...document.querySelectorAll('div')].find(d=>d.scrollHeight>d.clientHeight+200&&/auto|scroll/.test(getComputedStyle(d).overflowY)&&d.clientWidth>600);
+                      if(h&&s)s.scrollTop+=h.getBoundingClientRect().y-90})()""" % n)
             _nap(1.2)
         if (self.page_counter() or [None])[0] != n:
             raise RuntimeError(f"tidak bisa pindah ke halaman {n} (sekarang {self.page_counter()})")
@@ -667,7 +728,11 @@ def create_design(width: int, height: int) -> str:
         for (bx, by), v in zip(boxes, (width, height)):
             ed.fill_input(bx, by, v, clicks=3, enter=False)
         _nap(1)
-        before = {t["id"] for t in json.load(urllib.request.urlopen(BASE + "/json", timeout=5))}
+        tabs = json.load(urllib.request.urlopen(BASE + "/json", timeout=5))
+        before = {t["id"] for t in tabs}
+        # designs already open somewhere: a tab of one of them that (re)appears now is not the new design
+        # (a reopened v2 tab was once taken for the new v3 design and v3 was built into v2)
+        known = {m.group(1) for t in tabs for m in [re.search(r"/design/(D[\w-]+)/", t.get("url", ""))] if m}
         # the button stays disabled until Canva has taken both numbers; clicking earlier does nothing
         home.wait("(()=>{const b=[...document.querySelectorAll('button')].find(b=>(b.innerText||'').trim()==='Create new design');"
                   "return b&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'})()", 10)
@@ -676,7 +741,8 @@ def create_design(width: int, height: int) -> str:
         while time.time() < end:
             _nap(2)
             # wait for the real id: the first URL is a transient ".../design/editor/shell?create..." one
-            t = _find_tab(lambda t: t["id"] not in before and re.search(r"/design/D[\w-]+/", t.get("url", "")))
+            t = _find_tab(lambda t: t["id"] not in before and (m := re.search(r"/design/(D[\w-]+)/", t.get("url", "")))
+                          and m.group(1) not in known)
             if t:
                 return t["url"]
         raise RuntimeError("desain baru tidak terbuka")
@@ -694,6 +760,10 @@ def _open_editor(url: str, tries: int = 4) -> _Tab:
             if tab.wait("!!document.querySelector('input[aria-label=\"Design title\"]')", 60):
                 time.sleep(3)
                 tab.ev("1")  # still responsive after load?
+                # close the tab itself when the script ends: callers only close the websocket, and 140+
+                # leftover editor tabs once made Canva stop answering
+                import atexit
+                atexit.register(tab.close)
                 return tab
             last = "editor tidak selesai dimuat"
         except (websocket.WebSocketTimeoutException, TimeoutError) as ex:
@@ -782,7 +852,8 @@ def shortcut_selftest(design_url: str | None = None) -> dict:
 def edit(design_url: str, ops: list[dict]) -> dict:
     """Change an existing design in place, without rebuilding pages. Each op:
     {"page": n, "action": "replace", "text": old, "new": new} | {"page": n, "action": "delete", "text": t}
-    | {"page": n, "action": "move", "text": t, "x": .., "y": .., "w": ..} | {"page": n, "action": "add", ...text element}.
+    | {"page": n, "action": "move", "text": t, "x": .., "y": .., "w": ..} | {"page": n, "action": "add", ...text element}
+    | {"page": n, "action": "duplicate", "times": k} (k copies of page n, placed right after it).
     Text is found by its first line on that page; anything ambiguous is refused, never guessed."""
     st = ensure_chrome()
     if not st.get("running"):
@@ -796,12 +867,15 @@ def edit(design_url: str, ops: list[dict]) -> dict:
     try:
         for i, op in enumerate(ops):
             try:
-                ed.go_to_page(int(op["page"])); _nap(1)
+                if (ed.page_counter() or [None])[0] != int(op["page"]):  # ops on the same page: no page hop
+                    ed.go_to_page(int(op["page"])); _nap(1)
                 a = op.get("action", "replace")
                 if a == "replace":
                     ed.edit_text(op["text"], op["new"])
                     if not ed.text_on_page(op["new"]):
                         raise RuntimeError("teks baru tidak terbaca di halaman")
+                elif a == "duplicate":
+                    ed.duplicate_page(int(op.get("times", 1)))
                 elif a == "delete":
                     ed.delete_text(op["text"])
                 elif a == "move":
@@ -848,6 +922,7 @@ def build(spec: dict) -> dict:
             f.write(json.dumps({"t": time.strftime("%H:%M:%S"), **kw}, ensure_ascii=False) + "\n")
 
     done, errors, removed, page_numbers = [], [], 0, []
+    started = time.time()
     try:
         if spec.get("title"):
             ed.set_title(spec["title"])
@@ -856,7 +931,10 @@ def build(spec: dict) -> dict:
             ed.go_to_page()
         if fill_first and spec.get("clear_current_page"):
             ed.focus_workspace(); ed.select_all(); _nap(1); ed.hotkey("Delete"); _nap(1.5)
-        reopen_every = int(spec.get("reopen_every", 4))
+        turbo = bool(spec.get("turbo")) or _turbo[0]
+        if turbo and not _turbo[0]:
+            set_turbo(True)
+        reopen_every = int(spec.get("reopen_every", 8 if turbo else 4))
         for pi, page in enumerate(pages):
             if pi and reopen_every and pi % reopen_every == 0:
                 # a Canva tab slows down and eventually stops answering after many large uploads: start fresh
@@ -913,7 +991,9 @@ def build(spec: dict) -> dict:
         time.sleep(3)
         shot = tab.screenshot(Path.home() / ".creative-mcp" / "canva_native_last.png")
         added = [i for _, i in done] if len(pages) == 1 else [list(d) for d in done]
+        took = time.time() - started
         return {"ok": not errors, "design_url": tab.ev("location.href"), "pages": len(pages), "canva_pages": page_numbers,
+                "seconds": round(took, 1), "pages_per_minute": round(len(pages) / max(took / 60, 1e-9), 2), "turbo": _turbo[0],
                 "added": added, "errors": errors, "default_text_removed": removed, "screenshot": shot}
     finally:
         tab.ws.close()  # leave the editor tab open for the user

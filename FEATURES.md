@@ -68,3 +68,17 @@ Kolom **Paket** = paket yang dibutuhkan di aplikasi aslinya. Kolom **Rakit** = k
 - [Canva AI: Magic Studio guide (2026)](https://pasqualepillitteri.it/en/news/601/canva-ai-magic-studio-guide)
 - [Canva Pro vs Free (2026)](https://www.stylefactoryproductions.com/blog/canva-pro-vs-free)
 - [Canva Help: download file types](https://www.canva.com/help/article/download-file-types)
+
+## Turbo mode for native builds
+
+Set `CANVA_TURBO=1` in the server environment, or pass `"turbo": true` in a `canva_native_build` spec.
+
+What changes:
+- Base pace for UI waits drops from 0.25 to 0.12 of the safe waits. The adaptive pace still doubles the waits after any failure, so a slow machine backs off by itself.
+- The second "is the text on the page" read after each new text box is skipped. The end-of-page check still runs and reports any missing text in `errors`.
+- The editor tab is reopened every 8 pages instead of 4.
+- Page screenshots are only taken when `page_shots` is set.
+
+Every result now includes `seconds`, `pages_per_minute` and `turbo`, so speed claims can be measured instead of guessed.
+
+Limits, stated plainly: text is still typed into a live Canva editor, so each text box takes seconds. Turbo shortens waiting; it does not make dozens of slides per minute possible. For several independent designs at once, run builds in parallel with `CANVA_NEW_WINDOW=1` (each run gets its own window and stays in front).

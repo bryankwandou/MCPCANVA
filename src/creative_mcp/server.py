@@ -37,7 +37,9 @@ def canva_native_build(spec: dict) -> dict:
     """Build a design NATIVELY in the Canva editor (real Canva text boxes + image elements, no PPTX/PDF
     import) through the signed-in Chrome. spec = {title, width, height, design_url?, elements:[
     {type:"image", path, x, y, w?, h?} | {type:"text", text, font?, size?, color?, x, y, w?}]} in design px.
-    Returns design_url, added/errors per element and a screenshot path."""
+    Multi-page decks: "pages":[{elements:[...]}, ...]. Add "turbo": true (or set CANVA_TURBO=1) for shorter
+    waits and fewer checks; misses are still reported. Returns design_url, added/errors per element,
+    seconds, pages_per_minute and a screenshot path."""
     from . import canva_native
     return canva_native.build(spec)
 

@@ -62,8 +62,26 @@ class _Tab:
     def __init__(self, url: str = "https://www.canva.com/"):
         import websocket
 
-        req = urllib.request.Request(f"{BASE}/json/new?{url}", method="PUT")
-        self.info = json.load(urllib.request.urlopen(req, timeout=10))
+        import os
+        if os.environ.get("CANVA_NEW_WINDOW"):
+            # own window: several runs in parallel each stay in front and keep rendering
+            ver = json.load(urllib.request.urlopen(f"{BASE}/json/version", timeout=10))
+            bws = websocket.create_connection(ver["webSocketDebuggerUrl"], suppress_origin=True, timeout=30)
+            bws.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": {"url": url, "newWindow": True}}))
+            tid = None
+            while tid is None:
+                r = json.loads(bws.recv())
+                if r.get("id") == 1:
+                    tid = r["result"]["targetId"]
+            bws.close()
+            for _ in range(20):
+                self.info = next((t for t in json.load(urllib.request.urlopen(f"{BASE}/json/list", timeout=10)) if t.get("id") == tid), None)
+                if self.info:
+                    break
+                time.sleep(0.5)
+        else:
+            req = urllib.request.Request(f"{BASE}/json/new?{url}", method="PUT")
+            self.info = json.load(urllib.request.urlopen(req, timeout=10))
         time.sleep(6)
         self.ws = websocket.create_connection(self.info["webSocketDebuggerUrl"], suppress_origin=True, timeout=30)
         self.n = 0

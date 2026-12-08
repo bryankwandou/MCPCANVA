@@ -9,3 +9,6 @@ __pycache__/
 
 CHAT_INI_LENGKAP.html
 
+
+# local editor screenshots (may show personal data)
+/src/*.png
