@@ -87,4 +87,8 @@ Limits, stated plainly: text is still typed into a live Canva editor, so each te
 
 Set `CANVA_ULTRA=1` (or `CANVA_MAX_WAIT=<seconds>` for another cap). Every wait between editor moves is capped at 0.001 s, also after failures. Page loads and tab reconnects keep their fixed waits.
 
-Not measured yet. Expect more failed steps (for example "Width field did not appear"), because Canva needs time to draw its panels; each failure is retried. Compare `pages_per_minute` with and without it before relying on it.
+Measured 2026-12-08 on a 1920x1080 deck slide with 18 elements (same PC, same design):
+- turbo: 42-73 s per slide, all 23 slides built on the first try
+- ultra: 89-105 s per attempt, 3 of 3 attempts failed ("text box did not open")
+
+So ultra is slower, not faster: Canva has not opened the text box after 0.001 s, the step fails and is retried. Keep it for experiments; use turbo for real builds. 25 slides per minute is not reachable by typing into a live editor.
